@@ -172,6 +172,137 @@ describe('sendSms', () => {
   })
 })
 
+describe('sendSms with a template', () => {
+  it('sends templateId, variables and strictVariables and no message', async () => {
+    fetchMock.mockImplementation(async () => respond(200, { data: { successCount: 1 } }))
+
+    await client().sendSms({
+      recipients: ['+15555550123'],
+      templateId: 'tpl-1',
+      variables: { name: 'Ana', count: 3, vip: true, note: null },
+      strictVariables: true,
+    })
+
+    expect(lastCall().body).toEqual({
+      recipients: ['+15555550123'],
+      templateId: 'tpl-1',
+      variables: { name: 'Ana', count: 3, vip: true, note: null },
+      strictVariables: true,
+    })
+  })
+
+  it('sends strictVariables false as given', async () => {
+    fetchMock.mockImplementation(async () => respond(200, { data: { successCount: 1 } }))
+
+    await client().sendSms({ recipients: ['+15555550123'], templateId: 'tpl-1', strictVariables: false })
+
+    expect(lastCall().body).toEqual({
+      recipients: ['+15555550123'],
+      templateId: 'tpl-1',
+      strictVariables: false,
+    })
+  })
+
+  it('sends no template fields on a plain send', async () => {
+    fetchMock.mockImplementation(async () => respond(200, { data: { successCount: 1 } }))
+
+    await client().sendSms({ message: 'plain', recipients: ['+15555550123'] })
+
+    expect(lastCall().body).toEqual({ message: 'plain', recipients: ['+15555550123'] })
+  })
+})
+
+describe('templates', () => {
+  const template = {
+    id: 'tpl-1',
+    name: 'Order ready',
+    body: 'Hi {{ name | there }}, order {{ order_id }} is ready',
+    variables: ['name', 'order_id'],
+    lastUsedAt: null,
+    useCount: 0,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  }
+
+  it('lists templates with paging and search, and returns data and meta', async () => {
+    const page = { data: [template], meta: { page: 2, limit: 10, total: 11, totalPages: 2 } }
+    fetchMock.mockImplementation(async () => respond(200, page))
+
+    const result = await client().listTemplates({ page: 2, limit: 10, search: 'order' })
+
+    const call = lastCall()
+    expect(call.method).toBe('GET')
+    expect(call.url).toBe(
+      'https://api.textbee.dev/api/v1/gateway/templates?page=2&limit=10&search=order',
+    )
+    expect(call.body).toBeUndefined()
+    expect(result).toEqual(page)
+  })
+
+  it('lists templates with no query when no options are given', async () => {
+    fetchMock.mockImplementation(async () =>
+      respond(200, { data: [], meta: { page: 1, limit: 100, total: 0, totalPages: 0 } }),
+    )
+
+    await client().listTemplates()
+
+    expect(lastCall().url).toBe('https://api.textbee.dev/api/v1/gateway/templates')
+  })
+
+  it('creates a template and unwraps data', async () => {
+    fetchMock.mockImplementation(async () => respond(201, { data: template }))
+
+    const result = await client().createTemplate({ name: template.name, body: template.body })
+
+    const call = lastCall()
+    expect(call.method).toBe('POST')
+    expect(call.url).toBe('https://api.textbee.dev/api/v1/gateway/templates')
+    expect(call.body).toEqual({ name: template.name, body: template.body })
+    expect(result).toEqual(template)
+  })
+
+  it('updates only the given fields', async () => {
+    fetchMock.mockImplementation(async () => respond(200, { data: { ...template, name: 'New' } }))
+
+    const result = await client().updateTemplate('tpl/1', { name: 'New' })
+
+    const call = lastCall()
+    expect(call.method).toBe('PATCH')
+    expect(call.url).toBe('https://api.textbee.dev/api/v1/gateway/templates/tpl%2F1')
+    expect(call.body).toEqual({ name: 'New' })
+    expect(result.name).toBe('New')
+  })
+
+  it('deletes a template and resolves with nothing on 204', async () => {
+    fetchMock.mockImplementation(async () => new Response(null, { status: 204 }))
+
+    await expect(client().deleteTemplate('tpl-1')).resolves.toBeUndefined()
+
+    const call = lastCall()
+    expect(call.method).toBe('DELETE')
+    expect(call.url).toBe('https://api.textbee.dev/api/v1/gateway/templates/tpl-1')
+  })
+
+  it('throws TextbeeError with the limit details on a full account', async () => {
+    const body = {
+      message: 'Your plan allows up to 1 template and you have 1.',
+      hasReachedLimit: true,
+      templateLimit: 1,
+      templateCount: 1,
+    }
+    fetchMock.mockImplementation(async () => respond(400, body))
+
+    const error = await client()
+      .createTemplate({ name: 'Second', body: 'Hi' })
+      .catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(TextbeeError)
+    expect((error as TextbeeError).status).toBe(400)
+    expect((error as TextbeeError).message).toBe(body.message)
+    expect((error as TextbeeError).body).toEqual(body)
+  })
+})
+
 describe('errors', () => {
   it('maps a 400 body to TextbeeError', async () => {
     fetchMock.mockResolvedValue(
