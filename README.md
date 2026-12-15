@@ -45,6 +45,7 @@ await textbee.sendSms({
 | `simSlotIndex` | `number` | Which SIM sends the message, by its slot in the phone. `0` is SIM 1, `1` is SIM 2. Omit it and the phone uses its default SIM. |
 | `simSubscriptionId` | `number` | Deprecated. Use `simSlotIndex`. See [Choosing a SIM](#choosing-a-sim). |
 | `scheduledAt` | `string \| Date` | Send later instead of now. ISO 8601 or a `Date`, must be in the future. |
+| `idempotencyKey` | `string` | A unique value for this send, such as a UUID. See [Safe retries](#safe-retries). |
 
 ```js
 await textbee.sendSms({
@@ -65,6 +66,77 @@ The slot is the place in the phone, not a specific card. A different card in tha
 It works with or without `deviceId`. If the slot has no active SIM, the message fails with the error code `SIM_SLOT_EMPTY`. textbee never sends it from another SIM. With textbee app versions before slot support, the server refuses a slot it cannot map from the phone's last SIM report with HTTP 400, so the call throws.
 
 `simSubscriptionId` still works, but it is deprecated. It is an Android id that changes when a SIM is reinserted. A stale id sends from the default SIM and nothing errors. If you send both options, textbee uses `simSlotIndex` and ignores the id.
+
+### Safe retries
+
+Give `idempotencyKey` when you may retry a send, for example after a timeout. The SDK sends it as the `Idempotency-Key` header. Use the same key for the retry of the same request: for 24 hours textbee answers it with the first answer, and nothing is sent or counted again. A retry while the first request still runs throws a `TextbeeError` with status 409. The same key with a different request throws with status 422. `sendBulkSms` takes the same option.
+
+```js
+import { randomUUID } from 'node:crypto'
+import { TextbeeError } from '@textbee/sdk'
+
+const idempotencyKey = randomUUID()
+try {
+  await textbee.sendSms({ recipients, message, idempotencyKey })
+} catch (error) {
+  // An error from textbee (TextbeeError) is an answer: do not retry it.
+  if (error instanceof TextbeeError) throw error
+  // A timeout or a dropped connection: retry once with the same key.
+  // If the first request went through, nothing is sent twice.
+  await textbee.sendSms({ recipients, message, idempotencyKey })
+}
+```
+
+## Several messages in one call
+
+`sendBulkSms` sends a batch where each entry has its own text and recipients. For one text to many people, `sendSms` with several recipients is enough. For a long list you want to check, pause or cancel, use a [bulk job](#bulk-jobs).
+
+```js
+await textbee.sendBulkSms({
+  messages: [
+    { message: 'Hi Ana, your table is ready', recipients: ['+12025550123'] },
+    { message: 'Hi Ben, your order shipped', recipients: ['+12025550124'], simSlotIndex: 1 },
+  ],
+  deviceId, // optional, as on sendSms
+})
+```
+
+## Bulk jobs
+
+A bulk job sends one text, or a saved template, to a long list. You add the recipients to a draft, check the counts, and then start it. textbee sends in paced waves, and you can pause, resume or cancel the job while it runs.
+
+```js
+// 1. A draft. Nothing is sent yet. A draft not started in 24 hours is deleted.
+const { id } = await textbee.createBulkJob({
+  messageTemplate: 'Hi {{ name | there }}, your code is {{ code }}',
+  // or templateId: 'a saved template id'
+  strictVariables: true, // a row with no code is invalid; a row with no name gets "there"
+})
+
+// 2. Recipients, 1 to 5,000 per call. Call again for a longer list, up to your plan's
+//    bulk limit (at most 100,000 rows per job).
+const result = await textbee.addBulkJobRows(id, [
+  { phone: '+12025550123', vars: { name: 'Ana', code: 'A-1042' } },
+  { phone: '+12025550124', vars: { code: 'B-2201' } },
+])
+console.log(result.accepted, result.duplicates, result.invalid)
+
+// 3. Start. Each valid row counts as one message against your plan.
+const { smsBatchId } = await textbee.startBulkJob(id)
+
+// Follow it
+const job = await textbee.getBulkJob(id)
+console.log(job.status, job.sentCount, job.deliveredCount, job.failedCount)
+
+await textbee.pauseBulkJob(id) // messages already on the phone still send
+await textbee.resumeBulkJob(id)
+await textbee.cancelBulkJob(id) // cancelled messages are not sent or counted
+
+// Started jobs, newest first
+const { data, meta } = await textbee.listBulkJobs({ status: 'running', page: 1, limit: 10 })
+```
+
+`createBulkJob` also takes `deviceId`, `simSlotIndex` and `scheduledAt`. Each failed message of a started job is in `getMessages({ smsBatchId, status: 'failed' })`.
 
 ## Message templates
 
@@ -159,6 +231,68 @@ const { batch, messages } = await textbee.getSmsBatch(deviceId, smsBatchId)
 `getSms` and `getSmsBatch` return the `Sms` type. It differs from the `Message` that `getMessages` returns: `device` is the device id string, not an object with the phone's name and model, and `direction` is absent (read `type`).
 
 `batch.status` and the batch counts come from the messages in the batch, so they change as each message reports. `successCount` counts messages sent or delivered, and `failureCount` counts failed ones. `pendingCount`, `dispatchedCount`, `sentCount`, `deliveredCount` and `unknownCount` break the rest down by state.
+
+## Conversations
+
+One entry per contact, the newest conversation first. Each entry has the newest message and an `unread` flag.
+
+```js
+const { data, nextCursor, hasMore } = await textbee.listConversations({ search: '555', limit: 30 })
+
+// Or every conversation, following the cursor for you
+for await (const conversation of textbee.iterateConversations()) {
+  console.log(conversation.contact, conversation.unread, conversation.lastMessage.message)
+}
+
+// The thread with one contact, sent and received
+const thread = await textbee.getMessages({ contact: '+12025550123' })
+
+// Mark it read up to the newest message you showed
+await textbee.markConversationRead('+12025550123', thread.data[0]?.createdAt)
+
+const unread = await textbee.getUnreadConversationCount() // counted up to 100
+```
+
+## Account and usage
+
+```js
+// Plan, limits and what is used today and this period
+const usage = await textbee.getUsage()
+console.log(usage.plan.name, usage.messages.period.remaining, usage.templates.limit)
+
+// Totals: messages sent and received, devices, API keys
+const stats = await textbee.getStats()
+```
+
+A limit of `-1` means unlimited.
+
+## Webhooks
+
+```js
+const webhook = await textbee.createWebhook({
+  deliveryUrl: 'https://example.com/webhooks/textbee',
+  signingSecret: process.env.TEXTBEE_WEBHOOK_SECRET, // at least 20 characters
+  events: ['MESSAGE_RECEIVED', 'MESSAGE_FAILED'],
+  name: 'Orders', // optional
+  deviceIds: [deviceId], // optional; empty or omitted means every device
+})
+
+const webhooks = await textbee.listWebhooks()
+await textbee.getWebhook(webhook._id)
+await textbee.updateWebhook(webhook._id, { isActive: false }) // omitted fields keep their value
+await textbee.deleteWebhook(webhook._id)
+
+// What textbee sent and what your endpoint answered, newest first
+const { data } = await textbee.listWebhookDeliveries({
+  webhookId: webhook._id,
+  status: 'failed', // 'pending' | 'retrying' | 'delivered' | 'failed'
+  start: '2026-12-01T00:00:00Z', // start works only together with end
+  end: new Date(),
+})
+data.forEach((d) => console.log(d.event, d.httpStatusCode, d.responseBody))
+```
+
+textbee pauses a webhook that keeps failing. `updateWebhook(id, { isActive: true })` turns it on again. Your plan sets how many webhooks you can have.
 
 ## Verifying webhooks
 
@@ -309,9 +443,9 @@ new Textbee({ apiKey, baseUrl: 'http://localhost:3001' })
 
 If the API sits under a path prefix, give the prefix: `https://example.com/textbee` reaches `https://example.com/textbee/api/v1`. The SDK adds `/api/v1` unless the path already contains it, the same rule the textbee MCP server uses for `TEXTBEE_BASE_URL`. A value with no scheme gets `https://`. An invalid URL, or one with a username or password, throws a `TypeError` instead of falling back to the hosted API, so a typo never sends your key to textbee.dev.
 
-## What is not covered yet
+## What is not covered
 
-The SDK focuses on sending and reading messages. Bulk send and a few device operations are still REST only, documented at [textbee.dev/docs](https://textbee.dev/docs).
+Device settings such as rename, enable and offline alerts stay in the textbee dashboard. Everything else in the [public API](https://textbee.dev/docs) has a method here.
 
 ## Community and support
 
