@@ -697,7 +697,7 @@ export interface BulkJobDetail extends BulkJob {
 }
 
 export interface ListBulkJobsOptions {
-  /** 1-based page number. Defaults to 1. */
+  /** 1-based page number. Defaults to 1. A page above 10,000 gets a 400. */
   page?: number
   /** Jobs per page, 1 to 100. Defaults to 10. */
   limit?: number

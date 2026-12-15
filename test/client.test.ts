@@ -537,19 +537,56 @@ describe('bulk jobs', () => {
     )
   })
 
-  it.each([
-    ['getBulkJob', 'GET', ''],
-    ['pauseBulkJob', 'POST', '/pause'],
-    ['resumeBulkJob', 'POST', '/resume'],
-    ['cancelBulkJob', 'POST', '/cancel'],
-  ] as const)('%s calls %s and unwraps data', async (method, httpMethod, suffix) => {
+  it('getBulkJob fetches the job and unwraps data', async () => {
     fetchMock.mockImplementation(async () => respond(200, { data: job }))
 
-    const result = await client()[method]('job/1')
+    const result = await client().getBulkJob('job/1')
 
-    expect(lastCall().method).toBe(httpMethod)
-    expect(lastCall().url).toBe(`https://api.textbee.dev/api/v1/gateway/bulk-jobs/job%2F1${suffix}`)
+    expect(lastCall().method).toBe('GET')
+    expect(lastCall().url).toBe('https://api.textbee.dev/api/v1/gateway/bulk-jobs/job%2F1')
+    expect(lastCall().body).toBeUndefined()
     expect(result).toEqual(job)
+  })
+
+  it('pauseBulkJob posts to pause and returns the paused job', async () => {
+    fetchMock.mockImplementation(async () => respond(200, { data: job }))
+
+    const result = await client().pauseBulkJob('job/1')
+
+    expect(lastCall().method).toBe('POST')
+    expect(lastCall().url).toBe('https://api.textbee.dev/api/v1/gateway/bulk-jobs/job%2F1/pause')
+    expect(lastCall().body).toBeUndefined()
+    expect(result.status).toBe('paused')
+  })
+
+  it('resumeBulkJob posts to resume and returns the job', async () => {
+    fetchMock.mockImplementation(async () => respond(200, { data: { ...job, status: 'running', pausedAt: null } }))
+
+    const result = await client().resumeBulkJob('job/1')
+
+    expect(lastCall().method).toBe('POST')
+    expect(lastCall().url).toBe('https://api.textbee.dev/api/v1/gateway/bulk-jobs/job%2F1/resume')
+    expect(result.status).toBe('running')
+  })
+
+  it('cancelBulkJob posts to cancel and returns the cancelled job', async () => {
+    const cancelled = { ...job, status: 'cancelled', cancelledCount: 1, cancelledAt: '2026-12-15T10:03:00.000Z' }
+    fetchMock.mockImplementation(async () => respond(200, { data: cancelled }))
+
+    const result = await client().cancelBulkJob('job/1')
+
+    expect(lastCall().method).toBe('POST')
+    expect(lastCall().url).toBe('https://api.textbee.dev/api/v1/gateway/bulk-jobs/job%2F1/cancel')
+    expect(result).toEqual(cancelled)
+  })
+
+  it('throws TextbeeError with status 404 for an unknown job', async () => {
+    fetchMock.mockImplementation(async () => respond(404, { message: 'Bulk job not found' }))
+
+    const error = await client().getBulkJob('nope').catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(TextbeeError)
+    expect((error as TextbeeError).status).toBe(404)
   })
 
   it('throws TextbeeError when a job cannot start', async () => {

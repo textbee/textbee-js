@@ -361,8 +361,9 @@ export class Textbee {
 
   /**
    * Add 1 to 5,000 recipients to a draft job. Call it again for a longer
-   * list, up to 1,000 calls per job. A number the job already has is counted
-   * in `duplicates`, and a bad row comes back in `invalid`.
+   * list. A job holds at most the bulk limit of your plan, and never more
+   * than 100,000 rows; a call past it gets a 400. A number the job already
+   * has is counted in `duplicates`, and a bad row comes back in `invalid`.
    */
   async addBulkJobRows(jobId: string, rows: BulkJobRow[]): Promise<AddBulkJobRowsResult> {
     return await this.#request<AddBulkJobRowsResult>(

@@ -106,7 +106,8 @@ const { id } = await textbee.createBulkJob({
   strictVariables: true, // a row with no code is invalid; a row with no name gets "there"
 })
 
-// 2. Recipients, 1 to 5,000 per call. Call again for a longer list.
+// 2. Recipients, 1 to 5,000 per call. Call again for a longer list, up to your plan's
+//    bulk limit (at most 100,000 rows per job).
 const result = await textbee.addBulkJobRows(id, [
   { phone: '+12025550123', vars: { name: 'Ana', code: 'A-1042' } },
   { phone: '+12025550124', vars: { code: 'B-2201' } },
