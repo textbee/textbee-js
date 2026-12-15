@@ -338,3 +338,5 @@ export type WebhookEvent =
   | 'MESSAGE_FAILED'
   | 'UNKNOWN_STATE'
   | 'SMS_STATUS_UPDATED'
+  | 'DEVICE_OFFLINE'
+  | 'DEVICE_ONLINE'
