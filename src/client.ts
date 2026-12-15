@@ -1,21 +1,41 @@
 import { TextbeeError } from './errors'
 import type {
+  AccountStats,
+  AddBulkJobRowsResult,
+  BulkJobDetail,
+  BulkJobList,
+  BulkJobRow,
+  Conversation,
+  ConversationList,
+  CreateBulkJobRequest,
+  CreateBulkJobResult,
   CreateTemplateRequest,
+  CreateWebhookRequest,
   Device,
+  IterateConversationsOptions,
   IterateMessagesOptions,
+  ListBulkJobsOptions,
+  ListConversationsOptions,
   ListMessagesOptions,
   ListTemplatesOptions,
+  ListWebhookDeliveriesOptions,
   Message,
   MessageList,
   MessageTemplate,
+  SendBulkSmsRequest,
   SendSmsRequest,
   SendSmsResponse,
   SendSmsTemplateRequest,
   Sms,
   SmsBatchResult,
+  StartBulkJobResult,
   TemplateList,
   TextbeeOptions,
   UpdateTemplateRequest,
+  UpdateWebhookRequest,
+  Usage,
+  Webhook,
+  WebhookDeliveryList,
 } from './types'
 
 const DEFAULT_BASE_URL = 'https://api.textbee.dev/api/v1'
@@ -26,6 +46,7 @@ type QueryValue = string | number | undefined
 interface RequestInit {
   query?: Record<string, QueryValue>
   body?: unknown
+  idempotencyKey?: string
 }
 
 const CLIENT_NAME_PART = /^[A-Za-z0-9._-]{1,64}\/[A-Za-z0-9._+-]{1,32}$/
@@ -86,7 +107,32 @@ export class Textbee {
     const payload = await this.#request<{ data: SendSmsResponse }>(
       'POST',
       '/gateway/send-sms',
-      { body },
+      { body, idempotencyKey: request.idempotencyKey },
+    )
+    return payload.data
+  }
+
+  /**
+   * Send several messages in one call, each with its own text and
+   * recipients. For one text to many people, `sendSms` is enough. For a large
+   * list you want to check, pause or cancel, use a bulk job
+   * (`createBulkJob`).
+   */
+  async sendBulkSms(request: SendBulkSmsRequest): Promise<SendSmsResponse> {
+    const body: Record<string, unknown> = {
+      messages: request.messages.map((entry) => ({
+        message: entry.message,
+        recipients: entry.recipients,
+        simSlotIndex: entry.simSlotIndex,
+        scheduledAt: toIsoString(entry.scheduledAt),
+      })),
+      deviceId: request.deviceId,
+      messageTemplate: request.messageTemplate,
+    }
+    const payload = await this.#request<{ data: SendSmsResponse }>(
+      'POST',
+      '/gateway/send-bulk-sms',
+      { body, idempotencyKey: request.idempotencyKey },
     )
     return payload.data
   }
@@ -134,6 +180,7 @@ export class Textbee {
         direction: options.direction,
         status: options.status,
         search: options.search,
+        contact: options.contact,
         from: toIsoString(options.from),
         to: toIsoString(options.to),
         order: options.order,
@@ -240,6 +287,239 @@ export class Textbee {
     )
   }
 
+  /**
+   * List one page of conversations, one per contact, the newest first. Pass
+   * `nextCursor` as `cursor` for the next page.
+   */
+  async listConversations(
+    options: ListConversationsOptions = {},
+  ): Promise<ConversationList> {
+    // The endpoint returns { data, nextCursor, hasMore } with no outer wrapper.
+    return await this.#request<ConversationList>('GET', '/gateway/conversations', {
+      query: {
+        search: options.search,
+        deviceIds: options.deviceIds?.length ? options.deviceIds.join(',') : undefined,
+        limit: options.limit,
+        cursor: options.cursor,
+      },
+    })
+  }
+
+  /** Iterate every conversation, following `nextCursor` until the end. */
+  async *iterateConversations(
+    options: IterateConversationsOptions = {},
+  ): AsyncGenerator<Conversation, void, undefined> {
+    let page = await this.listConversations(options)
+    yield* page.data
+    while (page.hasMore && page.nextCursor) {
+      page = await this.listConversations({ ...options, cursor: page.nextCursor })
+      yield* page.data
+    }
+  }
+
+  /**
+   * Count the conversations with a message that came in after they were last
+   * marked read. Counted up to 100: 100 means 100 or more.
+   */
+  async getUnreadConversationCount(): Promise<number> {
+    const payload = await this.#request<{ data: { count: number } }>(
+      'GET',
+      '/gateway/conversations/unread-count',
+    )
+    return payload.data.count
+  }
+
+  /**
+   * Mark the conversation with `contact` (from `listConversations`) read up to
+   * `readAt`, the `createdAt` of the newest message you showed. Omit
+   * `readAt` for now. A message that comes in later makes it unread again.
+   */
+  async markConversationRead(contact: string, readAt?: string | Date): Promise<void> {
+    await this.#request<void>('POST', '/gateway/conversations/read', {
+      body: { contact, readAt: toIsoString(readAt) },
+    })
+  }
+
+  /**
+   * Create a draft bulk job: one text, or a saved template, for a list of
+   * recipients. Nothing is sent until `startBulkJob`. A draft not started in
+   * 24 hours is deleted.
+   */
+  async createBulkJob(request: CreateBulkJobRequest): Promise<CreateBulkJobResult> {
+    // The endpoint returns { id, status } with no outer wrapper.
+    return await this.#request<CreateBulkJobResult>('POST', '/gateway/bulk-jobs', {
+      body: {
+        messageTemplate: request.messageTemplate,
+        templateId: request.templateId,
+        deviceId: request.deviceId,
+        simSlotIndex: request.simSlotIndex,
+        scheduledAt: toIsoString(request.scheduledAt),
+        strictVariables: request.strictVariables,
+      },
+    })
+  }
+
+  /**
+   * Add 1 to 5,000 recipients to a draft job. Call it again for a longer
+   * list, up to 1,000 calls per job. A number the job already has is counted
+   * in `duplicates`, and a bad row comes back in `invalid`.
+   */
+  async addBulkJobRows(jobId: string, rows: BulkJobRow[]): Promise<AddBulkJobRowsResult> {
+    return await this.#request<AddBulkJobRowsResult>(
+      'POST',
+      `/gateway/bulk-jobs/${encodeURIComponent(jobId)}/rows`,
+      { body: { rows } },
+    )
+  }
+
+  /**
+   * Start a draft job. textbee checks the plan limits against the valid rows,
+   * then sends in paced waves, or at `scheduledAt`. Every valid row counts as
+   * one message.
+   */
+  async startBulkJob(jobId: string): Promise<StartBulkJobResult> {
+    return await this.#request<StartBulkJobResult>(
+      'POST',
+      `/gateway/bulk-jobs/${encodeURIComponent(jobId)}/start`,
+    )
+  }
+
+  /** List one page of started bulk jobs, newest first. Drafts are not listed. */
+  async listBulkJobs(options: ListBulkJobsOptions = {}): Promise<BulkJobList> {
+    // The endpoint returns { data, meta } with no outer wrapper.
+    return await this.#request<BulkJobList>('GET', '/gateway/bulk-jobs', {
+      query: { page: options.page, limit: options.limit, status: options.status },
+    })
+  }
+
+  /** Fetch a bulk job with live counts and its text. */
+  async getBulkJob(jobId: string): Promise<BulkJobDetail> {
+    return await this.#bulkJob('GET', jobId, '')
+  }
+
+  /**
+   * Stop new waves of a running job. Messages already handed to the phone
+   * still send.
+   */
+  async pauseBulkJob(jobId: string): Promise<BulkJobDetail> {
+    return await this.#bulkJob('POST', jobId, '/pause')
+  }
+
+  /** Send the waves of a paused job again. */
+  async resumeBulkJob(jobId: string): Promise<BulkJobDetail> {
+    return await this.#bulkJob('POST', jobId, '/resume')
+  }
+
+  /**
+   * Cancel every message of a job not yet handed to the phone. Cancelled
+   * messages are not sent or counted. A draft can be cancelled too.
+   */
+  async cancelBulkJob(jobId: string): Promise<BulkJobDetail> {
+    return await this.#bulkJob('POST', jobId, '/cancel')
+  }
+
+  /** Totals across the whole account: messages sent and received, devices, API keys. */
+  async getStats(): Promise<AccountStats> {
+    const payload = await this.#request<{ data: AccountStats }>('GET', '/gateway/stats')
+    return payload.data
+  }
+
+  /** The plan, its limits, and the messages, devices, webhooks and templates used. */
+  async getUsage(): Promise<Usage> {
+    // The endpoint returns the usage with no outer wrapper.
+    return await this.#request<Usage>('GET', '/billing/usage')
+  }
+
+  /** List the webhooks on this account. */
+  async listWebhooks(): Promise<Webhook[]> {
+    const payload = await this.#request<{ data: Webhook[] }>('GET', '/webhooks')
+    return payload.data
+  }
+
+  /** Fetch one webhook. */
+  async getWebhook(webhookId: string): Promise<Webhook> {
+    const payload = await this.#request<{ data: Webhook }>(
+      'GET',
+      `/webhooks/${encodeURIComponent(webhookId)}`,
+    )
+    return payload.data
+  }
+
+  /**
+   * Add a webhook. textbee POSTs the chosen events to `deliveryUrl`, signed
+   * with `signingSecret`. Your plan sets how many webhooks you can have.
+   */
+  async createWebhook(request: CreateWebhookRequest): Promise<Webhook> {
+    const payload = await this.#request<{ data: Webhook }>('POST', '/webhooks', {
+      body: {
+        deliveryUrl: request.deliveryUrl,
+        signingSecret: request.signingSecret,
+        events: request.events,
+        name: request.name,
+        deviceIds: request.deviceIds,
+      },
+    })
+    return payload.data
+  }
+
+  /** Change a webhook. Omitted fields keep their value. */
+  async updateWebhook(webhookId: string, request: UpdateWebhookRequest): Promise<Webhook> {
+    const payload = await this.#request<{ data: Webhook }>(
+      'PATCH',
+      `/webhooks/${encodeURIComponent(webhookId)}`,
+      {
+        body: {
+          deliveryUrl: request.deliveryUrl,
+          signingSecret: request.signingSecret,
+          events: request.events,
+          name: request.name,
+          deviceIds: request.deviceIds,
+          isActive: request.isActive,
+        },
+      },
+    )
+    return payload.data
+  }
+
+  /** Delete a webhook. Its delivery history stays readable. */
+  async deleteWebhook(webhookId: string): Promise<void> {
+    await this.#request<unknown>('DELETE', `/webhooks/${encodeURIComponent(webhookId)}`)
+  }
+
+  /**
+   * List one page of webhook deliveries, newest first: what textbee sent,
+   * what your endpoint answered, and whether a retry is pending.
+   */
+  async listWebhookDeliveries(
+    options: ListWebhookDeliveriesOptions = {},
+  ): Promise<WebhookDeliveryList> {
+    const payload = await this.#request<{ data: WebhookDeliveryList }>(
+      'GET',
+      '/webhooks/notifications',
+      {
+        query: {
+          page: options.page,
+          limit: options.limit,
+          status: options.status,
+          eventType: options.eventType,
+          deviceId: options.deviceId,
+          webhookSubscriptionId: options.webhookId,
+          start: toIsoString(options.start),
+          end: toIsoString(options.end),
+        },
+      },
+    )
+    return payload.data
+  }
+
+  async #bulkJob(method: string, jobId: string, action: string): Promise<BulkJobDetail> {
+    const payload = await this.#request<{ data: BulkJobDetail }>(
+      method,
+      `/gateway/bulk-jobs/${encodeURIComponent(jobId)}${action}`,
+    )
+    return payload.data
+  }
+
   async #request<T>(
     method: string,
     path: string,
@@ -260,6 +540,9 @@ export class Textbee {
     }
     if (init.body !== undefined) {
       headers['content-type'] = 'application/json'
+    }
+    if (init.idempotencyKey !== undefined) {
+      headers['idempotency-key'] = init.idempotencyKey
     }
 
     const response = await fetch(url, {

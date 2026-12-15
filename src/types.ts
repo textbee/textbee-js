@@ -75,6 +75,16 @@ export interface SendSmsRequest {
    * Must be in the future. Omit for an immediate send.
    */
   scheduledAt?: string | Date
+
+  /**
+   * A unique value for this send, 1 to 255 printable ASCII characters with no
+   * spaces, for example a UUID. Sent as the `Idempotency-Key` header, never in
+   * the body. Send the same key when you retry the same request: for 24 hours
+   * textbee answers the retry with the first answer, and nothing is sent or
+   * counted again. A retry while the first request still runs gets 409, and
+   * the same key with a different request gets 422.
+   */
+  idempotencyKey?: string
 }
 
 /**
@@ -172,6 +182,14 @@ export interface ListMessagesOptions {
 
   /** Free text match across the message body, recipient, and sender. */
   search?: string
+
+  /**
+   * Only messages with this person, sent and received: a phone number in any
+   * common form (`5555550123`, `+15555550123`) or a sender name. Local
+   * numbers are read with the country of each SIM on your devices. Messages
+   * stored before textbee kept a contact number are not matched.
+   */
+  contact?: string
 
   /**
    * Inclusive lower bound on when the platform stored the message. A string
@@ -447,4 +465,350 @@ export interface CreateTemplateRequest {
 
 /** The fields to change. Omit a field to keep it. */
 export type UpdateTemplateRequest = Partial<CreateTemplateRequest>
+
+/** One entry of `sendBulkSms`: its own text and recipients. */
+export interface BulkSmsMessage {
+  /** The message text. At most 9000 bytes. */
+  message: string
+  /** Phone numbers or short codes, with the same rules as `sendSms`. Each one counts as one message. */
+  recipients: string[]
+  /** SIM slot for this entry. `0` is SIM 1, `1` is SIM 2. Omit it for the phone's default SIM. */
+  simSlotIndex?: number
+  /** Send this entry later, as an ISO 8601 string or a `Date`. Must be in the future. */
+  scheduledAt?: string | Date
+}
+
+export interface SendBulkSmsRequest {
+  /** The messages to send. Each entry has its own text and recipients. */
+  messages: BulkSmsMessage[]
+  /**
+   * Which phone sends the batch. Omit it and textbee uses your default device,
+   * otherwise the enabled device with the most recent heartbeat.
+   */
+  deviceId?: string
+  /** A label for the batch. Each entry still sends its own `message`. */
+  messageTemplate?: string
+  /** Sent as the `Idempotency-Key` header. Same rules as on `sendSms`. */
+  idempotencyKey?: string
+}
+
+/** A conversation partner and the newest message with them. */
+export interface Conversation {
+  /**
+   * The other party: a phone number in E.164 form, a short code, or a sender
+   * name in lowercase. Pass it to `getMessages({ contact })` for the thread,
+   * and to `markConversationRead`.
+   */
+  contact: string
+  lastMessage: {
+    id: string
+    message?: string
+    direction: 'sent' | 'received'
+    status:
+      | 'pending'
+      | 'dispatched'
+      | 'sent'
+      | 'delivered'
+      | 'failed'
+      | 'unknown'
+      | 'cancelled'
+      | 'received'
+    createdAt: string
+    deviceId: string
+  }
+  /** Whether a message came in after the conversation was last marked read. */
+  unread: boolean
+}
+
+export interface ListConversationsOptions {
+  /**
+   * Only contacts whose number or sender name contains this text. Numbers
+   * match on digits, so `555-0123` finds `+15555550123`. At most 64 characters.
+   */
+  search?: string
+  /** Only conversations with a message on one of these devices. Default: every device. */
+  deviceIds?: string[]
+  /** Conversations per page, 1 to 50. Defaults to 30. */
+  limit?: number
+  /** `nextCursor` from the previous page. */
+  cursor?: string
+}
+
+export type IterateConversationsOptions = Omit<ListConversationsOptions, 'cursor'>
+
+export interface ConversationList {
+  /** Newest conversation first. */
+  data: Conversation[]
+  /** Pass it back as `cursor` for the next page. `null` on the last page. */
+  nextCursor: string | null
+  hasMore: boolean
+}
+
+/** Totals across the whole account. */
+export interface AccountStats {
+  totalSentSMSCount: number
+  totalReceivedSMSCount: number
+  totalDeviceCount: number
+  totalApiKeyCount: number
+}
+
+/** Used and allowed. A `limit` of `-1` means unlimited. */
+export interface UsageCount {
+  used: number
+  limit: number
+}
+
+/** Messages in a window. `limit` and `remaining` are `-1` when unlimited. */
+export interface UsageWindow {
+  used: number
+  limit: number
+  remaining: number
+}
+
+/** The plan, its limits and what is used. */
+export interface Usage {
+  plan: {
+    /** Such as `free`, `pro` or `scale`. A plan made for one account shows as `custom`. */
+    name: string
+    interval: 'monthly' | 'yearly' | null
+    /** Price per interval in the smallest currency unit, such as cents. `null` on the free plan. */
+    price: { amount: number; currency: string } | null
+  }
+  /** Such as `active`, `trialing` or `past_due`. */
+  status: string
+  renewsAt: string | null
+  endsAt: string | null
+  /** True while the limits are lowered to the free plan because a renewal payment is unpaid. */
+  paymentHold: boolean
+  messages: {
+    /** The current day, in UTC. */
+    today: UsageWindow
+    /** The current billing period. */
+    period: UsageWindow & { startedAt: string; resetsAt: string }
+  }
+  /** Most recipients one bulk send can have. `-1` means unlimited. */
+  bulkSendLimit: number
+  devices: UsageCount
+  webhooks: UsageCount
+  /** A `limit` of `-1` means no plan limit; the account then holds up to 1,000. */
+  templates: UsageCount
+}
+
+export type BulkJobStatus =
+  | 'draft'
+  | 'queued'
+  | 'running'
+  | 'paused'
+  | 'completed'
+  | 'cancelled'
+  | 'failed'
+
+export interface CreateBulkJobRequest {
+  /**
+   * Text of every message. Required unless `templateId` is given; never send
+   * both. `{{ name }}` takes the row value `vars.name`, and
+   * `{{ name | there }}` uses `there` when the value is empty. At most 9000
+   * bytes, and each filled-in message too.
+   */
+  messageTemplate?: string
+  /**
+   * A saved template, from `listTemplates()`, in place of `messageTemplate`.
+   * The job keeps the template text as it is now.
+   */
+  templateId?: string
+  /** Which phone sends the job. Omit it and textbee picks, as on `sendSms`. */
+  deviceId?: string
+  /** SIM slot. `0` is SIM 1, `1` is SIM 2. Omit it for the phone's default SIM. */
+  simSlotIndex?: number
+  /** When to send, as an ISO 8601 string or a `Date`. Must be in the future at create and at start. */
+  scheduledAt?: string | Date
+  /**
+   * When `true`, a row with no value for a variable without a default is
+   * invalid: it is not stored, sent or billed. Defaults to `false`: the
+   * variable becomes empty text.
+   */
+  strictVariables?: boolean
+}
+
+export interface CreateBulkJobResult {
+  id: string
+  status: 'draft'
+}
+
+/** One recipient of a bulk job. */
+export interface BulkJobRow {
+  /** Phone number or short code. Spaces, dashes, dots and brackets are removed. */
+  phone: string
+  /** Values for the template variables, by name. Numbers and booleans are stored as text. */
+  vars?: Record<string, string | number | boolean>
+}
+
+export interface AddBulkJobRowsResult {
+  /** Rows stored from this call. */
+  accepted: number
+  /** Rows left out because the job already has that number. */
+  duplicates: number
+  /** Rows left out, with the position in this call (from 0) and the reason. */
+  invalid: { index: number; reason: string }[]
+  /** Rows sent to the job so far, over all calls, valid or not. */
+  totalRows: number
+}
+
+export interface StartBulkJobResult {
+  id: string
+  status: 'queued'
+  /** Use it with `getMessages({ smsBatchId })` to follow each message. */
+  smsBatchId: string
+}
+
+/** A bulk job with live counts. */
+export interface BulkJob {
+  id: string
+  status: BulkJobStatus
+  deviceId: string
+  totalRows: number
+  validRows: number
+  duplicateRows: number
+  invalidRows: number
+  queuedCount: number
+  sentCount: number
+  deliveredCount: number
+  failedCount: number
+  unknownCount: number
+  /** Messages a cancel stopped. They do not count against the plan. */
+  cancelledCount: number
+  createdAt: string
+  scheduledAt: string | null
+  startedAt: string | null
+  pausedAt: string | null
+  completedAt: string | null
+  cancelledAt: string | null
+  smsBatchId: string | null
+  /** Why a failed job stopped. */
+  error: string | null
+}
+
+/** A bulk job with its text, as `getBulkJob` and the job actions return it. */
+export interface BulkJobDetail extends BulkJob {
+  messageTemplate: string
+  /** Variables without a default that no stored row provides. They become empty text. */
+  unknownVariables: string[]
+  strictVariables: boolean
+}
+
+export interface ListBulkJobsOptions {
+  /** 1-based page number. Defaults to 1. */
+  page?: number
+  /** Jobs per page, 1 to 100. Defaults to 10. */
+  limit?: number
+  /** Only jobs with this status. Drafts are never listed. */
+  status?: Exclude<BulkJobStatus, 'draft'>
+}
+
+export interface PageMeta {
+  page: number
+  limit: number
+  total: number
+  totalPages: number
+}
+
+export interface BulkJobList {
+  /** Started jobs, newest first. */
+  data: BulkJob[]
+  meta: PageMeta
+}
+
+/** A webhook subscription. */
+export interface Webhook {
+  _id: string
+  name?: string
+  isActive: boolean
+  events: WebhookEvent[]
+  /** Empty or absent when events from every device are delivered. */
+  deviceIds?: string[]
+  deliveryUrl: string
+  /** The secret that signs deliveries. */
+  signingSecret?: string
+  successfulDeliveryCount: number
+  deliveryFailureCount: number
+  deliveryAttemptCount: number
+  lastDeliveryAttemptAt?: string
+  lastDeliverySuccessAt?: string
+  lastDeliveryFailureAt?: string
+  /** Notes textbee added, such as why it paused the webhook. */
+  notes?: { at: string; text: string }[]
+  /** 2 means each delivery carries `X-Textbee-Timestamp` and `X-Textbee-Signature`. */
+  signatureVersion: number
+  createdAt: string
+  updatedAt: string
+  [key: string]: unknown
+}
+
+export interface CreateWebhookRequest {
+  /** Public http or https URL textbee POSTs events to. Private and loopback hosts are rejected. */
+  deliveryUrl: string
+  /** At least 20 characters. Verify deliveries with `verifyWebhookRequest`. */
+  signingSecret: string
+  /** At least one event. */
+  events: WebhookEvent[]
+  /** Label shown in the dashboard, up to 64 characters. */
+  name?: string
+  /** Only events from these devices, up to 50. Empty or omitted means every device. */
+  deviceIds?: string[]
+}
+
+/** The fields to change. Omit a field to keep it. */
+export interface UpdateWebhookRequest extends Partial<CreateWebhookRequest> {
+  /** `false` stops deliveries. `true` turns them on again, also after textbee paused the webhook. */
+  isActive?: boolean
+}
+
+export type WebhookDeliveryStatus = 'pending' | 'retrying' | 'delivered' | 'failed'
+
+/** One webhook delivery attempt record. */
+export interface WebhookDelivery {
+  _id: string
+  webhookSubscription: string
+  event: WebhookEvent
+  /** The exact JSON body textbee sent. */
+  payload: Record<string, unknown>
+  /** `retrying` means textbee tries again; `failed` means it gave up after 10 attempts. */
+  computedStatus: WebhookDeliveryStatus
+  deliveryUrl?: string
+  deliveryAttemptCount: number
+  deliveredAt?: string
+  lastDeliveryAttemptAt?: string
+  nextDeliveryAttemptAt?: string
+  deliveryAttemptAbortedAt?: string
+  errorType?: 'retryable' | 'non-retryable'
+  /** Status code your endpoint returned on the last attempt. */
+  httpStatusCode?: number
+  /** First 1000 characters of your endpoint's answer. */
+  responseBody?: string
+  idempotencyKey?: string
+  createdAt: string
+}
+
+export interface ListWebhookDeliveriesOptions {
+  /** 1-based page number. Defaults to 1. */
+  page?: number
+  /** Records per page. Defaults to 10. */
+  limit?: number
+  status?: WebhookDeliveryStatus
+  eventType?: WebhookEvent
+  /** Only deliveries for messages from this device, and its device events. */
+  deviceId?: string
+  /** Only one webhook. */
+  webhookId?: string
+  /** Start of the time range. Used only together with `end`. */
+  start?: string | Date
+  /** End of the time range. */
+  end?: string | Date
+}
+
+export interface WebhookDeliveryList {
+  /** Newest first. */
+  data: WebhookDelivery[]
+  meta: PageMeta
+}
 

@@ -303,6 +303,401 @@ describe('templates', () => {
   })
 })
 
+describe('idempotency keys', () => {
+  it('sends idempotencyKey as a header on sendSms, never in the body', async () => {
+    fetchMock.mockImplementation(async () => respond(200, { data: { successCount: 1 } }))
+
+    await client().sendSms({ message: 'Hi', recipients: ['+15555550123'], idempotencyKey: 'key-1' })
+
+    const call = lastCall()
+    expect(call.headers['idempotency-key']).toBe('key-1')
+    expect(call.body).toEqual({ message: 'Hi', recipients: ['+15555550123'] })
+  })
+
+  it('sends no idempotency header when no key is given', async () => {
+    fetchMock.mockImplementation(async () => respond(200, { data: { successCount: 1 } }))
+
+    await client().sendSms({ message: 'Hi', recipients: ['+15555550123'] })
+
+    expect(lastCall().headers['idempotency-key']).toBeUndefined()
+  })
+})
+
+describe('sendBulkSms', () => {
+  it('posts each entry with its own text and recipients', async () => {
+    const result = { success: true, message: 'queued', smsBatchId: 'b1', recipientCount: 3 }
+    fetchMock.mockImplementation(async () => respond(200, { data: result }))
+
+    const response = await client().sendBulkSms({
+      deviceId: DEVICE_ID,
+      messageTemplate: 'December promo',
+      idempotencyKey: 'bulk-1',
+      messages: [
+        { message: 'Hi Ana', recipients: ['+15555550123'] },
+        {
+          message: 'Hi Ben',
+          recipients: ['+15555550124', '+15555550125'],
+          simSlotIndex: 1,
+          scheduledAt: new Date('2027-01-01T09:00:00.000Z'),
+        },
+      ],
+    })
+
+    const call = lastCall()
+    expect(call.method).toBe('POST')
+    expect(call.url).toBe('https://api.textbee.dev/api/v1/gateway/send-bulk-sms')
+    expect(call.headers['idempotency-key']).toBe('bulk-1')
+    expect(call.body).toEqual({
+      deviceId: DEVICE_ID,
+      messageTemplate: 'December promo',
+      messages: [
+        { message: 'Hi Ana', recipients: ['+15555550123'] },
+        {
+          message: 'Hi Ben',
+          recipients: ['+15555550124', '+15555550125'],
+          simSlotIndex: 1,
+          scheduledAt: '2027-01-01T09:00:00.000Z',
+        },
+      ],
+    })
+    expect(response).toEqual(result)
+  })
+})
+
+describe('conversations', () => {
+  const conversation = {
+    contact: '+15555550123',
+    lastMessage: {
+      id: 'm1',
+      message: 'See you',
+      direction: 'received',
+      status: 'received',
+      createdAt: '2026-12-15T10:00:00.000Z',
+      deviceId: DEVICE_ID,
+    },
+    unread: true,
+  }
+
+  it('lists conversations with filters and returns the page as is', async () => {
+    const page = { data: [conversation], nextCursor: 'c2', hasMore: true }
+    fetchMock.mockImplementation(async () => respond(200, page))
+
+    const result = await client().listConversations({
+      search: '555',
+      deviceIds: ['d1', 'd2'],
+      limit: 20,
+      cursor: 'c1',
+    })
+
+    expect(lastCall().url).toBe(
+      'https://api.textbee.dev/api/v1/gateway/conversations?search=555&deviceIds=d1%2Cd2&limit=20&cursor=c1',
+    )
+    expect(result).toEqual(page)
+  })
+
+  it('iterates every page until hasMore is false', async () => {
+    fetchMock
+      .mockImplementationOnce(async () => respond(200, { data: [conversation], nextCursor: 'c2', hasMore: true }))
+      .mockImplementationOnce(async () =>
+        respond(200, { data: [{ ...conversation, contact: '+15555550124' }], nextCursor: null, hasMore: false }),
+      )
+
+    const contacts: string[] = []
+    for await (const c of client().iterateConversations({ limit: 1 })) contacts.push(c.contact)
+
+    expect(contacts).toEqual(['+15555550123', '+15555550124'])
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(lastCall().url).toContain('cursor=c2')
+  })
+
+  it('returns the unread count', async () => {
+    fetchMock.mockImplementation(async () => respond(200, { data: { count: 4 } }))
+
+    await expect(client().getUnreadConversationCount()).resolves.toBe(4)
+    expect(lastCall().url).toBe('https://api.textbee.dev/api/v1/gateway/conversations/unread-count')
+  })
+
+  it('marks a conversation read, with readAt as ISO text when given', async () => {
+    fetchMock.mockImplementation(async () => new Response(null, { status: 204 }))
+
+    await expect(
+      client().markConversationRead('+15555550123', new Date('2026-12-15T10:00:00.000Z')),
+    ).resolves.toBeUndefined()
+    expect(lastCall().method).toBe('POST')
+    expect(lastCall().url).toBe('https://api.textbee.dev/api/v1/gateway/conversations/read')
+    expect(lastCall().body).toEqual({ contact: '+15555550123', readAt: '2026-12-15T10:00:00.000Z' })
+
+    await client().markConversationRead('+15555550123')
+    expect(lastCall().body).toEqual({ contact: '+15555550123' })
+  })
+
+  it('filters messages by contact', async () => {
+    fetchMock.mockImplementation(async () => respond(200, { data: [], meta: { limit: 50 } }))
+
+    await client().getMessages({ contact: '+15555550123' })
+
+    expect(lastCall().url).toBe('https://api.textbee.dev/api/v1/gateway/messages?contact=%2B15555550123')
+  })
+})
+
+describe('bulk jobs', () => {
+  const job = {
+    id: 'job/1',
+    status: 'paused',
+    deviceId: DEVICE_ID,
+    totalRows: 3,
+    validRows: 2,
+    duplicateRows: 0,
+    invalidRows: 1,
+    queuedCount: 1,
+    sentCount: 1,
+    deliveredCount: 0,
+    failedCount: 0,
+    unknownCount: 0,
+    cancelledCount: 0,
+    createdAt: '2026-12-15T10:00:00.000Z',
+    scheduledAt: null,
+    startedAt: '2026-12-15T10:01:00.000Z',
+    pausedAt: '2026-12-15T10:02:00.000Z',
+    completedAt: null,
+    cancelledAt: null,
+    smsBatchId: 'b1',
+    error: null,
+    messageTemplate: 'Hi {{ name }}',
+    unknownVariables: [],
+    strictVariables: false,
+  }
+
+  it('creates a draft with the text and options', async () => {
+    fetchMock.mockImplementation(async () => respond(201, { id: 'job1', status: 'draft' }))
+
+    const result = await client().createBulkJob({
+      messageTemplate: 'Hi {{ name | there }}',
+      deviceId: DEVICE_ID,
+      simSlotIndex: 0,
+      scheduledAt: new Date('2027-01-01T09:00:00.000Z'),
+      strictVariables: true,
+    })
+
+    const call = lastCall()
+    expect(call.method).toBe('POST')
+    expect(call.url).toBe('https://api.textbee.dev/api/v1/gateway/bulk-jobs')
+    expect(call.body).toEqual({
+      messageTemplate: 'Hi {{ name | there }}',
+      deviceId: DEVICE_ID,
+      simSlotIndex: 0,
+      scheduledAt: '2027-01-01T09:00:00.000Z',
+      strictVariables: true,
+    })
+    expect(result).toEqual({ id: 'job1', status: 'draft' })
+  })
+
+  it('creates a draft from a saved template', async () => {
+    fetchMock.mockImplementation(async () => respond(201, { id: 'job1', status: 'draft' }))
+
+    await client().createBulkJob({ templateId: 'tpl-1' })
+
+    expect(lastCall().body).toEqual({ templateId: 'tpl-1' })
+  })
+
+  it('adds rows and returns the counts', async () => {
+    const counts = { accepted: 1, duplicates: 0, invalid: [{ index: 1, reason: 'Not a phone number' }], totalRows: 2 }
+    fetchMock.mockImplementation(async () => respond(200, counts))
+
+    const result = await client().addBulkJobRows('job/1', [
+      { phone: '+15555550123', vars: { name: 'Ana', visits: 3 } },
+      { phone: 'nope' },
+    ])
+
+    const call = lastCall()
+    expect(call.url).toBe('https://api.textbee.dev/api/v1/gateway/bulk-jobs/job%2F1/rows')
+    expect(call.body).toEqual({
+      rows: [{ phone: '+15555550123', vars: { name: 'Ana', visits: 3 } }, { phone: 'nope' }],
+    })
+    expect(result).toEqual(counts)
+  })
+
+  it('starts a job and returns the batch id', async () => {
+    const started = { id: 'job1', status: 'queued', smsBatchId: 'b1' }
+    fetchMock.mockImplementation(async () => respond(202, started))
+
+    await expect(client().startBulkJob('job1')).resolves.toEqual(started)
+    expect(lastCall().method).toBe('POST')
+    expect(lastCall().url).toBe('https://api.textbee.dev/api/v1/gateway/bulk-jobs/job1/start')
+    expect(lastCall().body).toBeUndefined()
+  })
+
+  it('lists jobs with page, limit and status', async () => {
+    const page = { data: [job], meta: { page: 1, limit: 10, total: 1, totalPages: 1 } }
+    fetchMock.mockImplementation(async () => respond(200, page))
+
+    await expect(client().listBulkJobs({ page: 1, limit: 10, status: 'paused' })).resolves.toEqual(page)
+    expect(lastCall().url).toBe(
+      'https://api.textbee.dev/api/v1/gateway/bulk-jobs?page=1&limit=10&status=paused',
+    )
+  })
+
+  it.each([
+    ['getBulkJob', 'GET', ''],
+    ['pauseBulkJob', 'POST', '/pause'],
+    ['resumeBulkJob', 'POST', '/resume'],
+    ['cancelBulkJob', 'POST', '/cancel'],
+  ] as const)('%s calls %s and unwraps data', async (method, httpMethod, suffix) => {
+    fetchMock.mockImplementation(async () => respond(200, { data: job }))
+
+    const result = await client()[method]('job/1')
+
+    expect(lastCall().method).toBe(httpMethod)
+    expect(lastCall().url).toBe(`https://api.textbee.dev/api/v1/gateway/bulk-jobs/job%2F1${suffix}`)
+    expect(result).toEqual(job)
+  })
+
+  it('throws TextbeeError when a job cannot start', async () => {
+    fetchMock.mockImplementation(async () => respond(409, { message: 'Job is not a draft' }))
+
+    const error = await client().startBulkJob('job1').catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(TextbeeError)
+    expect((error as TextbeeError).status).toBe(409)
+    expect((error as TextbeeError).message).toBe('Job is not a draft')
+  })
+})
+
+describe('account stats and usage', () => {
+  it('returns the account totals', async () => {
+    const stats = { totalSentSMSCount: 10, totalReceivedSMSCount: 4, totalDeviceCount: 1, totalApiKeyCount: 2 }
+    fetchMock.mockImplementation(async () => respond(200, { data: stats }))
+
+    await expect(client().getStats()).resolves.toEqual(stats)
+    expect(lastCall().url).toBe('https://api.textbee.dev/api/v1/gateway/stats')
+  })
+
+  it('returns the usage as the API sends it', async () => {
+    const usage = {
+      plan: { name: 'pro', interval: 'monthly', price: { amount: 999, currency: 'usd' } },
+      status: 'active',
+      renewsAt: '2027-01-01T00:00:00.000Z',
+      endsAt: null,
+      paymentHold: false,
+      messages: {
+        today: { used: 3, limit: 1000, remaining: 997 },
+        period: {
+          used: 30,
+          limit: 5000,
+          remaining: 4970,
+          startedAt: '2026-12-01T00:00:00.000Z',
+          resetsAt: '2027-01-01T00:00:00.000Z',
+        },
+      },
+      bulkSendLimit: -1,
+      devices: { used: 1, limit: 5 },
+      webhooks: { used: 0, limit: 10 },
+      templates: { used: 2, limit: 100 },
+    }
+    fetchMock.mockImplementation(async () => respond(200, usage))
+
+    await expect(client().getUsage()).resolves.toEqual(usage)
+    expect(lastCall().url).toBe('https://api.textbee.dev/api/v1/billing/usage')
+  })
+})
+
+describe('webhooks', () => {
+  const webhook = {
+    _id: 'wh/1',
+    name: 'Orders',
+    isActive: true,
+    events: ['MESSAGE_RECEIVED'],
+    deliveryUrl: 'https://example.com/hook',
+    signingSecret: 'a-secret-of-twenty-chars',
+    successfulDeliveryCount: 0,
+    deliveryFailureCount: 0,
+    deliveryAttemptCount: 0,
+    signatureVersion: 2,
+    createdAt: '2026-12-15T10:00:00.000Z',
+    updatedAt: '2026-12-15T10:00:00.000Z',
+  }
+
+  it('lists and gets webhooks', async () => {
+    fetchMock.mockImplementation(async () => respond(200, { data: [webhook] }))
+    await expect(client().listWebhooks()).resolves.toEqual([webhook])
+    expect(lastCall().url).toBe('https://api.textbee.dev/api/v1/webhooks')
+
+    fetchMock.mockImplementation(async () => respond(200, { data: webhook }))
+    await expect(client().getWebhook('wh/1')).resolves.toEqual(webhook)
+    expect(lastCall().url).toBe('https://api.textbee.dev/api/v1/webhooks/wh%2F1')
+  })
+
+  it('creates a webhook with the given fields', async () => {
+    fetchMock.mockImplementation(async () => respond(201, { data: webhook }))
+
+    await client().createWebhook({
+      deliveryUrl: 'https://example.com/hook',
+      signingSecret: 'a-secret-of-twenty-chars',
+      events: ['MESSAGE_RECEIVED'],
+      name: 'Orders',
+    })
+
+    expect(lastCall().method).toBe('POST')
+    expect(lastCall().body).toEqual({
+      deliveryUrl: 'https://example.com/hook',
+      signingSecret: 'a-secret-of-twenty-chars',
+      events: ['MESSAGE_RECEIVED'],
+      name: 'Orders',
+    })
+  })
+
+  it('updates only the given fields', async () => {
+    fetchMock.mockImplementation(async () => respond(200, { data: { ...webhook, isActive: false } }))
+
+    const result = await client().updateWebhook('wh/1', { isActive: false, deviceIds: [] })
+
+    expect(lastCall().method).toBe('PATCH')
+    expect(lastCall().url).toBe('https://api.textbee.dev/api/v1/webhooks/wh%2F1')
+    expect(lastCall().body).toEqual({ isActive: false, deviceIds: [] })
+    expect(result.isActive).toBe(false)
+  })
+
+  it('deletes a webhook', async () => {
+    fetchMock.mockImplementation(async () => respond(200, { data: { success: true } }))
+
+    await expect(client().deleteWebhook('wh/1')).resolves.toBeUndefined()
+    expect(lastCall().method).toBe('DELETE')
+    expect(lastCall().url).toBe('https://api.textbee.dev/api/v1/webhooks/wh%2F1')
+  })
+
+  it('lists deliveries with filters and unwraps the page', async () => {
+    const page = {
+      data: [
+        {
+          _id: 'n1',
+          webhookSubscription: 'wh1',
+          event: 'MESSAGE_RECEIVED',
+          payload: { message: 'Hi' },
+          computedStatus: 'failed',
+          deliveryAttemptCount: 10,
+          httpStatusCode: 500,
+          createdAt: '2026-12-15T10:00:00.000Z',
+        },
+      ],
+      meta: { page: 1, limit: 10, total: 1, totalPages: 1 },
+    }
+    fetchMock.mockImplementation(async () => respond(200, { data: page }))
+
+    const result = await client().listWebhookDeliveries({
+      status: 'failed',
+      eventType: 'MESSAGE_RECEIVED',
+      webhookId: 'wh1',
+      start: new Date('2026-12-01T00:00:00.000Z'),
+      end: '2026-12-16T00:00:00Z',
+    })
+
+    expect(lastCall().url).toBe(
+      'https://api.textbee.dev/api/v1/webhooks/notifications?status=failed&eventType=MESSAGE_RECEIVED&webhookSubscriptionId=wh1&start=2026-12-01T00%3A00%3A00.000Z&end=2026-12-16T00%3A00%3A00Z',
+    )
+    expect(result).toEqual(page)
+  })
+})
+
 describe('errors', () => {
   it('maps a 400 body to TextbeeError', async () => {
     fetchMock.mockResolvedValue(
