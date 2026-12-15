@@ -1,15 +1,21 @@
 import { TextbeeError } from './errors'
 import type {
+  CreateTemplateRequest,
   Device,
   IterateMessagesOptions,
   ListMessagesOptions,
+  ListTemplatesOptions,
   Message,
   MessageList,
+  MessageTemplate,
   SendSmsRequest,
   SendSmsResponse,
+  SendSmsTemplateRequest,
   Sms,
   SmsBatchResult,
+  TemplateList,
   TextbeeOptions,
+  UpdateTemplateRequest,
 } from './types'
 
 const DEFAULT_BASE_URL = 'https://api.textbee.dev/api/v1'
@@ -39,11 +45,26 @@ export class Textbee {
     this.#clientId = clientId(options.clientName)
   }
 
-  /** Send an SMS to one or more recipients. */
-  async sendSms(request: SendSmsRequest): Promise<SendSmsResponse> {
+  /**
+   * Send an SMS to one or more recipients. Give `message`, or `templateId`
+   * with `variables` to send a saved template.
+   */
+  async sendSms(
+    request: SendSmsRequest | SendSmsTemplateRequest,
+  ): Promise<SendSmsResponse> {
     const body: Record<string, unknown> = {
       message: request.message,
       recipients: request.recipients,
+    }
+
+    if ('templateId' in request) {
+      body.templateId = request.templateId
+      if (request.variables !== undefined) {
+        body.variables = request.variables
+      }
+      if (request.strictVariables !== undefined) {
+        body.strictVariables = request.strictVariables
+      }
     }
 
     if (request.deviceId !== undefined) {
@@ -171,6 +192,52 @@ export class Textbee {
       `/gateway/devices/${encodeURIComponent(deviceId)}/sms-batch/${encodeURIComponent(smsBatchId)}`,
     )
     return payload.data
+  }
+
+  /**
+   * List one page of the account's message templates, last used first.
+   * `meta.totalPages` says how many pages there are.
+   */
+  async listTemplates(options: ListTemplatesOptions = {}): Promise<TemplateList> {
+    // The endpoint returns { data, meta } with no outer wrapper.
+    return await this.#request<TemplateList>('GET', '/gateway/templates', {
+      query: {
+        page: options.page,
+        limit: options.limit,
+        search: options.search,
+      },
+    })
+  }
+
+  /** Save a new message template. */
+  async createTemplate(request: CreateTemplateRequest): Promise<MessageTemplate> {
+    const payload = await this.#request<{ data: MessageTemplate }>(
+      'POST',
+      '/gateway/templates',
+      { body: { name: request.name, body: request.body } },
+    )
+    return payload.data
+  }
+
+  /** Change the name or text of a template. Omitted fields keep their value. */
+  async updateTemplate(
+    templateId: string,
+    request: UpdateTemplateRequest,
+  ): Promise<MessageTemplate> {
+    const payload = await this.#request<{ data: MessageTemplate }>(
+      'PATCH',
+      `/gateway/templates/${encodeURIComponent(templateId)}`,
+      { body: { name: request.name, body: request.body } },
+    )
+    return payload.data
+  }
+
+  /** Delete a template. */
+  async deleteTemplate(templateId: string): Promise<void> {
+    await this.#request<void>(
+      'DELETE',
+      `/gateway/templates/${encodeURIComponent(templateId)}`,
+    )
   }
 
   async #request<T>(

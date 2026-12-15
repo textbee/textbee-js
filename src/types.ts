@@ -77,6 +77,42 @@ export interface SendSmsRequest {
   scheduledAt?: string | Date
 }
 
+/**
+ * A send of a saved template: `templateId` in place of `message`. The other
+ * fields work as in `SendSmsRequest`.
+ */
+export interface SendSmsTemplateRequest extends Omit<SendSmsRequest, 'message'> {
+  /** Not allowed with `templateId`: sending both fails with 400. */
+  message?: never
+
+  /**
+   * Id of a saved template, from `listTemplates()`. The message is the
+   * template text with its variables filled in from `variables`. The template
+   * counts one use when the send is accepted.
+   */
+  templateId: string
+
+  /**
+   * Values for the template variables, by variable name. A variable with no
+   * value, or an empty, blank or `null` value, gets its default from
+   * `{{ name | default }}`. A variable with no default becomes empty text, or
+   * fails the send with `strictVariables`. Numbers and booleans are sent as
+   * text. More than 100 values, or a value over 9000 characters, fails with
+   * 400.
+   */
+  variables?: TemplateVariables
+
+  /**
+   * When `true`, a variable without a default that has no value, or an empty
+   * or blank value, fails the send with 400 that names the variables, and
+   * nothing is sent. Defaults to `false`: such a variable becomes empty text.
+   */
+  strictVariables?: boolean
+}
+
+/** Values for template variables, by variable name. */
+export type TemplateVariables = Record<string, string | number | boolean | null>
+
 /** A reason the send will probably fail, such as `SMS_PERMISSION_MISSING`. */
 export interface SendSmsWarning {
   code: string
@@ -345,3 +381,70 @@ export type WebhookEvent =
   | 'SMS_STATUS_UPDATED'
   | 'DEVICE_OFFLINE'
   | 'DEVICE_ONLINE'
+
+/**
+ * A saved message template. `{{ name }}` in `body` is a variable, and
+ * `{{ name | default }}` gives it a default for an empty value.
+ */
+export interface MessageTemplate {
+  id: string
+  /** 1 to 60 characters, used once per account. */
+  name: string
+  /** Template text, 1 to 1600 characters. */
+  body: string
+  /** Variable names in `body`, in order of first use, each once. Names only, without defaults. */
+  variables: string[]
+  /** When a send or bulk job last used the template. `null` when it was never used. */
+  lastUsedAt: string | null
+  /** How many sends and bulk jobs used the template. */
+  useCount: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ListTemplatesOptions {
+  /** 1-based page number. Defaults to 1. A page after the last one returns an empty `data` list. */
+  page?: number
+
+  /** Templates per page, 1 to 100. Defaults to 100, and a larger value means 100. */
+  limit?: number
+
+  /**
+   * Only templates whose name contains this text, case ignored. Spaces at the
+   * start and end are removed. At most 60 characters.
+   */
+  search?: string
+}
+
+export interface TemplateListMeta {
+  page: number
+  limit: number
+  /** Templates that match the search, or all of them without one. */
+  total: number
+  totalPages: number
+}
+
+export interface TemplateList {
+  /** Last used first, then never used ones, each group sorted by name. */
+  data: MessageTemplate[]
+  meta: TemplateListMeta
+}
+
+export interface CreateTemplateRequest {
+  /**
+   * 1 to 60 characters after spaces at the start and end are removed. Each
+   * name is used once per account, so a taken name fails with 409.
+   */
+  name: string
+
+  /**
+   * Template text, 1 to 1600 characters. `{{ name }}` is a variable, and
+   * `{{ name | there }}` uses `there` when the value is empty. Quotes around
+   * the default are optional, and keep spaces at its ends.
+   */
+  body: string
+}
+
+/** The fields to change. Omit a field to keep it. */
+export type UpdateTemplateRequest = Partial<CreateTemplateRequest>
+

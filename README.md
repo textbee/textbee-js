@@ -37,7 +37,7 @@ await textbee.sendSms({
 
 ## Send options
 
-`sendSms` needs only `message` and `recipients`. Everything else is optional.
+`sendSms` needs `recipients`, and either `message` or a `templateId` (see [Message templates](#message-templates)). Everything else is optional.
 
 | Option | Type | What it does |
 | --- | --- | --- |
@@ -65,6 +65,47 @@ The slot is the place in the phone, not a specific card. A different card in tha
 It works with or without `deviceId`. If the slot has no active SIM, the message fails with the error code `SIM_SLOT_EMPTY`. textbee never sends it from another SIM. With textbee app versions before slot support, the server refuses a slot it cannot map from the phone's last SIM report with HTTP 400, so the call throws.
 
 `simSubscriptionId` still works, but it is deprecated. It is an Android id that changes when a SIM is reinserted. A stale id sends from the default SIM and nothing errors. If you send both options, textbee uses `simSlotIndex` and ignores the id.
+
+## Message templates
+
+Save a text once and send it with different values. `{{ name }}` in a template is a variable. `{{ name | there }}` uses `there` when the value is empty. Quotes around the default are optional, and they keep spaces at its ends: `{{ name | " friend" }}`.
+
+```js
+const template = await textbee.createTemplate({
+  name: 'Order ready',
+  body: 'Hi {{ name | there }}, order {{ order_id }} is ready',
+})
+
+await textbee.sendSms({
+  recipients: ['+12025550123'],
+  templateId: template.id,
+  variables: { name: 'Ana', order_id: 'A-1042' },
+})
+```
+
+Send `templateId` in place of `message`. Sending both fails with 400.
+
+| Option | Type | What it does |
+| --- | --- | --- |
+| `templateId` | `string` | Id of a saved template. The message is the template text with its variables filled in. |
+| `variables` | `object` | Values by variable name: text, numbers, `true`, `false` or `null`. At most 100 values. A missing, empty or `null` value gets the default, or empty text when there is no default. |
+| `strictVariables` | `boolean` | When `true`, a variable with no value and no default fails the send with 400, and nothing is sent. Defaults to `false`. |
+
+Manage templates:
+
+```js
+// One page, last used first. limit is 1 to 100 and defaults to 100.
+const { data, meta } = await textbee.listTemplates({ search: 'order', page: 1, limit: 20 })
+console.log(meta.total, meta.totalPages)
+
+// variables lists the names a template uses, without defaults
+data.forEach((t) => console.log(t.id, t.name, t.variables))
+
+await textbee.updateTemplate(template.id, { body: 'Hi {{ name }}, your order is ready' })
+await textbee.deleteTemplate(template.id)
+```
+
+Each template name is used once per account. Your plan sets how many templates you can keep. A create over the limit throws a `TextbeeError` with status 400, and `error.body.hasReachedLimit` is `true`.
 
 ## Devices
 
