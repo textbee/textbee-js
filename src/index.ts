@@ -43,6 +43,7 @@ export type {
   SendSmsQueuedResponse,
   SendSmsRequest,
   SendSmsResponse,
+  SendSmsTemplateRequest,
   SendSmsWarning,
   Sms,
   SmsBatch,

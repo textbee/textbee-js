@@ -23,36 +23,8 @@ export interface TextbeeOptions {
 }
 
 export interface SendSmsRequest {
-  /**
-   * The message body. Required unless you send `templateId`. Sending both
-   * fails with 400.
-   */
-  message?: string
-
-  /**
-   * Id of a saved template, from `listTemplates()`. Send it in place of
-   * `message`: the message is the template text with its variables filled in
-   * from `variables`. The template counts one use when the send is accepted.
-   */
-  templateId?: string
-
-  /**
-   * Values for the template variables, by variable name. Used only with
-   * `templateId`. A variable with no value, or an empty, blank or `null`
-   * value, gets its default from `{{ name | default }}`. A variable with no
-   * default becomes empty text, or fails the send with `strictVariables`.
-   * Numbers and booleans are sent as text. More than 100 values, or a value
-   * over 9000 characters, fails with 400.
-   */
-  variables?: TemplateVariables
-
-  /**
-   * Used only with `templateId`. When `true`, a variable without a default
-   * that has no value, or an empty or blank value, fails the send with 400
-   * that names the variables, and nothing is sent. Defaults to `false`: such
-   * a variable becomes empty text.
-   */
-  strictVariables?: boolean
+  /** The message body. */
+  message: string
 
   /**
    * Phone numbers or short codes. International format (`+12025550123`)
@@ -103,6 +75,39 @@ export interface SendSmsRequest {
    * Must be in the future. Omit for an immediate send.
    */
   scheduledAt?: string | Date
+}
+
+/**
+ * A send of a saved template: `templateId` in place of `message`. The other
+ * fields work as in `SendSmsRequest`.
+ */
+export interface SendSmsTemplateRequest extends Omit<SendSmsRequest, 'message'> {
+  /** Not allowed with `templateId`: sending both fails with 400. */
+  message?: never
+
+  /**
+   * Id of a saved template, from `listTemplates()`. The message is the
+   * template text with its variables filled in from `variables`. The template
+   * counts one use when the send is accepted.
+   */
+  templateId: string
+
+  /**
+   * Values for the template variables, by variable name. A variable with no
+   * value, or an empty, blank or `null` value, gets its default from
+   * `{{ name | default }}`. A variable with no default becomes empty text, or
+   * fails the send with `strictVariables`. Numbers and booleans are sent as
+   * text. More than 100 values, or a value over 9000 characters, fails with
+   * 400.
+   */
+  variables?: TemplateVariables
+
+  /**
+   * When `true`, a variable without a default that has no value, or an empty
+   * or blank value, fails the send with 400 that names the variables, and
+   * nothing is sent. Defaults to `false`: such a variable becomes empty text.
+   */
+  strictVariables?: boolean
 }
 
 /** Values for template variables, by variable name. */

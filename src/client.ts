@@ -10,6 +10,7 @@ import type {
   MessageTemplate,
   SendSmsRequest,
   SendSmsResponse,
+  SendSmsTemplateRequest,
   Sms,
   SmsBatchResult,
   TemplateList,
@@ -48,20 +49,22 @@ export class Textbee {
    * Send an SMS to one or more recipients. Give `message`, or `templateId`
    * with `variables` to send a saved template.
    */
-  async sendSms(request: SendSmsRequest): Promise<SendSmsResponse> {
+  async sendSms(
+    request: SendSmsRequest | SendSmsTemplateRequest,
+  ): Promise<SendSmsResponse> {
     const body: Record<string, unknown> = {
       message: request.message,
       recipients: request.recipients,
     }
 
-    if (request.templateId !== undefined) {
+    if ('templateId' in request) {
       body.templateId = request.templateId
-    }
-    if (request.variables !== undefined) {
-      body.variables = request.variables
-    }
-    if (request.strictVariables !== undefined) {
-      body.strictVariables = request.strictVariables
+      if (request.variables !== undefined) {
+        body.variables = request.variables
+      }
+      if (request.strictVariables !== undefined) {
+        body.strictVariables = request.strictVariables
+      }
     }
 
     if (request.deviceId !== undefined) {
