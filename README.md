@@ -103,7 +103,7 @@ A bulk job sends one text, or a saved template, to a long list. You add the reci
 const { id } = await textbee.createBulkJob({
   messageTemplate: 'Hi {{ name | there }}, your code is {{ code }}',
   // or templateId: 'a saved template id'
-  strictVariables: true, // a row with no value for name or code is invalid
+  strictVariables: true, // a row with no code is invalid; a row with no name gets "there"
 })
 
 // 2. Recipients, 1 to 5,000 per call. Call again for a longer list.
