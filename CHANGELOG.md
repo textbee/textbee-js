@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 (2026-12-15)
 
 - `sendBulkSms` sends several messages in one call, each with its own text and recipients.
 - Bulk jobs: `createBulkJob`, `addBulkJobRows`, `startBulkJob`, `listBulkJobs`, `getBulkJob`, `pauseBulkJob`, `resumeBulkJob` and `cancelBulkJob`.
