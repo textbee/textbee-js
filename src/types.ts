@@ -131,6 +131,7 @@ export interface ListMessagesOptions {
     | 'delivered'
     | 'failed'
     | 'unknown'
+    | 'cancelled'
     | 'received'
 
   /** Free text match across the message body, recipient, and sender. */
@@ -233,6 +234,7 @@ export interface Message {
     | 'delivered'
     | 'failed'
     | 'unknown'
+    | 'cancelled'
     | 'received'
   sender?: string
   recipient?: string
@@ -280,6 +282,8 @@ export interface SmsBatch {
   deliveredCount?: number
   /** Messages with no report from the phone within 20 minutes. */
   unknownCount?: number
+  /** Messages a cancel of a bulk send stopped before they went to the phone. */
+  cancelledCount?: number
   status:
     | 'pending'
     | 'processing'
@@ -287,6 +291,7 @@ export interface SmsBatch {
     | 'partial_success'
     | 'failed'
     | 'unknown'
+    | 'cancelled'
   error?: string
   /** When the batch reached its current final status. Absent while processing. */
   completedAt?: string
