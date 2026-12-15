@@ -73,11 +73,18 @@ Give `idempotencyKey` when you may retry a send, for example after a timeout. Th
 
 ```js
 import { randomUUID } from 'node:crypto'
+import { TextbeeError } from '@textbee/sdk'
 
 const idempotencyKey = randomUUID()
-await textbee.sendSms({ recipients, message, idempotencyKey })
-// After a timeout, retry with the same key
-await textbee.sendSms({ recipients, message, idempotencyKey })
+try {
+  await textbee.sendSms({ recipients, message, idempotencyKey })
+} catch (error) {
+  // An error from textbee (TextbeeError) is an answer: do not retry it.
+  if (error instanceof TextbeeError) throw error
+  // A timeout or a dropped connection: retry once with the same key.
+  // If the first request went through, nothing is sent twice.
+  await textbee.sendSms({ recipients, message, idempotencyKey })
+}
 ```
 
 ## Several messages in one call
