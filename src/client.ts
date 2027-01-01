@@ -76,6 +76,7 @@ export class Textbee {
     const body: Record<string, unknown> = {
       message: request.message,
       recipients: request.recipients,
+      ...simFields(request),
     }
 
     if ('templateId' in request) {
@@ -90,9 +91,6 @@ export class Textbee {
 
     if (request.deviceId !== undefined) {
       body.deviceId = request.deviceId
-    }
-    if (request.simSlotIndex !== undefined) {
-      body.simSlotIndex = request.simSlotIndex
     }
     if (request.simSubscriptionId !== undefined) {
       body.simSubscriptionId = request.simSubscriptionId
@@ -119,11 +117,14 @@ export class Textbee {
    * (`createBulkJob`).
    */
   async sendBulkSms(request: SendBulkSmsRequest): Promise<SendSmsResponse> {
+    if ((request as { sim?: unknown }).sim != null) {
+      throw new TypeError('Put sim on each entry of messages, not on the request')
+    }
     const body: Record<string, unknown> = {
       messages: request.messages.map((entry) => ({
         message: entry.message,
         recipients: entry.recipients,
-        simSlotIndex: entry.simSlotIndex,
+        ...simFields(entry),
         scheduledAt: toIsoString(entry.scheduledAt),
       })),
       deviceId: request.deviceId,
@@ -352,7 +353,7 @@ export class Textbee {
         messageTemplate: request.messageTemplate,
         templateId: request.templateId,
         deviceId: request.deviceId,
-        simSlotIndex: request.simSlotIndex,
+        ...simFields(request),
         scheduledAt: toIsoString(request.scheduledAt),
         strictVariables: request.strictVariables,
       },
@@ -622,6 +623,27 @@ function normalizeBaseUrl(raw: string | undefined): string {
 
 function toIsoString(value: string | Date | undefined): string | undefined {
   return value instanceof Date ? value.toISOString() : value
+}
+
+/** The SIM fields of a send body. Invalid values go out as given, so the server refuses them. */
+function simFields({ sim, simSlotIndex }: { sim?: number; simSlotIndex?: number }): {
+  sim?: number | string
+  simSlotIndex?: number
+} {
+  return {
+    // JSON writes NaN and Infinity as null, which means no SIM chosen
+    sim: typeof sim === 'number' && !Number.isFinite(sim) ? String(sim) : sim,
+    // A server from before sim ignores it and would use the default SIM, so send the slot too
+    simSlotIndex: simSlotIndex ?? slotOfSim(sim),
+  }
+}
+
+// -1 is refused by every server, so a sim that is not valid never sends from the default SIM
+function slotOfSim(sim: unknown): number | undefined {
+  if (sim === undefined || sim === null) return undefined
+  const text = typeof sim === 'number' ? String(sim) : typeof sim === 'string' ? sim.trim() : 'x'
+  if (text === '') return undefined
+  return /^[0-9]{1,9}$/.test(text) ? Number(text) - 1 : -1
 }
 
 async function readBody(response: Response): Promise<unknown> {

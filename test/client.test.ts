@@ -106,6 +106,67 @@ describe('sendSms', () => {
     expect(lastCall().body.simSlotIndex).toBe(1)
   })
 
+  it.each([
+    [1, 0],
+    [2, 1],
+    [8, 7],
+  ])('sends sim %i with the matching slot %i', async (sim, simSlotIndex) => {
+    fetchMock.mockImplementation(async () => respond(200, { data: { successCount: 1 } }))
+
+    await client().sendSms({ message: 'a', recipients: ['+15555550123'], sim })
+
+    expect(lastCall().body).toEqual({
+      message: 'a',
+      recipients: ['+15555550123'],
+      sim,
+      simSlotIndex,
+    })
+  })
+
+  it('keeps the slot the caller gives with sim, even when they disagree', async () => {
+    fetchMock.mockImplementation(async () => respond(200, { data: { successCount: 1 } }))
+    const send = { message: 'a', recipients: ['+15555550123'] }
+
+    await client().sendSms({ ...send, sim: 1, simSlotIndex: 0 })
+    expect(lastCall().body).toEqual({ ...send, sim: 1, simSlotIndex: 0 })
+
+    await client().sendSms({ ...send, sim: 2, simSlotIndex: 0 })
+    expect(lastCall().body).toEqual({ ...send, sim: 2, simSlotIndex: 0 })
+  })
+
+  // JSON would write NaN and Infinity as null, which the server reads as no SIM chosen
+  it.each([
+    [0, { sim: 0, simSlotIndex: -1 }],
+    [-1, { sim: -1, simSlotIndex: -1 }],
+    [9, { sim: 9, simSlotIndex: 8 }],
+    [1.5, { sim: 1.5, simSlotIndex: -1 }],
+    [NaN, { sim: 'NaN', simSlotIndex: -1 }],
+    [Infinity, { sim: 'Infinity', simSlotIndex: -1 }],
+    ['SIM 2', { sim: 'SIM 2', simSlotIndex: -1 }],
+    [true, { sim: true, simSlotIndex: -1 }],
+    ['2', { sim: '2', simSlotIndex: 1 }],
+    [' 1 ', { sim: ' 1 ', simSlotIndex: 0 }],
+    [null, { sim: null }],
+    ['', { sim: '' }],
+  ])('sends sim %s with the slot an older server understands or refuses', async (sim, expected) => {
+    fetchMock.mockImplementation(async () => respond(200, { data: { successCount: 1 } }))
+    const send = { message: 'a', recipients: ['+15555550123'] }
+
+    await client().sendSms({ ...send, sim: sim as number })
+
+    expect(lastCall().body).toEqual({ ...send, ...expected })
+  })
+
+  it('refuses sim on a bulk request, where it would be lost', async () => {
+    await expect(
+      client().sendBulkSms({
+        messages: [{ message: 'a', recipients: ['+15555550123'] }],
+        sim: 2,
+      } as never),
+    ).rejects.toThrow(TypeError)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('sends both simSlotIndex and simSubscriptionId when both are given', async () => {
     fetchMock.mockImplementation(async () => respond(200, { data: { successCount: 1 } }))
 
@@ -119,12 +180,13 @@ describe('sendSms', () => {
     expect(lastCall().body).toMatchObject({ simSlotIndex: 1, simSubscriptionId: 2 })
   })
 
-  it('omits simSlotIndex when neither SIM option is given', async () => {
+  it('omits every SIM field when no SIM option is given', async () => {
     fetchMock.mockImplementation(async () => respond(200, { data: { successCount: 1 } }))
 
     await client().sendSms({ message: 'none', recipients: ['+15555550123'] })
 
     const keys = Object.keys(lastCall().body)
+    expect(keys).not.toContain('sim')
     expect(keys).not.toContain('simSlotIndex')
     expect(keys).not.toContain('simSubscriptionId')
   })
@@ -362,6 +424,26 @@ describe('sendBulkSms', () => {
     })
     expect(response).toEqual(result)
   })
+
+  it('sends sim with its slot on each entry', async () => {
+    fetchMock.mockImplementation(async () => respond(200, { data: { successCount: 3 } }))
+
+    await client().sendBulkSms({
+      messages: [
+        { message: 'Hi Ana', recipients: ['+15555550123'], sim: 1 },
+        { message: 'Hi Ben', recipients: ['+15555550124'], sim: 2 },
+        { message: 'Hi Cy', recipients: ['+15555550125'], sim: 0 },
+      ],
+    })
+
+    expect(lastCall().body).toEqual({
+      messages: [
+        { message: 'Hi Ana', recipients: ['+15555550123'], sim: 1, simSlotIndex: 0 },
+        { message: 'Hi Ben', recipients: ['+15555550124'], sim: 2, simSlotIndex: 1 },
+        { message: 'Hi Cy', recipients: ['+15555550125'], sim: 0, simSlotIndex: -1 },
+      ],
+    })
+  })
 })
 
 describe('conversations', () => {
@@ -490,6 +572,14 @@ describe('bulk jobs', () => {
       strictVariables: true,
     })
     expect(result).toEqual({ id: 'job1', status: 'draft' })
+  })
+
+  it('creates a draft with sim and its slot', async () => {
+    fetchMock.mockImplementation(async () => respond(201, { id: 'job1', status: 'draft' }))
+
+    await client().createBulkJob({ messageTemplate: 'Hi', sim: 2 })
+
+    expect(lastCall().body).toEqual({ messageTemplate: 'Hi', sim: 2, simSlotIndex: 1 })
   })
 
   it('creates a draft from a saved template', async () => {

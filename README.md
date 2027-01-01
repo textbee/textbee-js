@@ -42,8 +42,9 @@ await textbee.sendSms({
 | Option | Type | What it does |
 | --- | --- | --- |
 | `deviceId` | `string` | Which phone sends the message. Omit it and textbee uses your default device, or the enabled device with the most recent heartbeat. |
-| `simSlotIndex` | `number` | Which SIM sends the message, by its slot in the phone. `0` is SIM 1, `1` is SIM 2. Omit it and the phone uses its default SIM. |
-| `simSubscriptionId` | `number` | Deprecated. Use `simSlotIndex`. See [Choosing a SIM](#choosing-a-sim). |
+| `sim` | `number` | Which SIM sends the message. `1` is SIM 1, `2` is SIM 2. Omit it and the phone uses the preferred SIM set in the textbee app, or its default SIM. See [Choosing a SIM](#choosing-a-sim). |
+| `simSlotIndex` | `number` | Older way to choose the SIM, still supported. It counts from 0: `0` is SIM 1, `1` is SIM 2. |
+| `simSubscriptionId` | `number` | Deprecated. Use `sim`. See [Choosing a SIM](#choosing-a-sim). |
 | `scheduledAt` | `string \| Date` | Send later instead of now. ISO 8601 or a `Date`, must be in the future. |
 | `idempotencyKey` | `string` | A unique value for this send, such as a UUID. See [Safe retries](#safe-retries). |
 
@@ -52,20 +53,25 @@ await textbee.sendSms({
   recipients: ['+12025550123'],
   message: 'Your appointment is tomorrow at 9am',
   deviceId: '65f0000000000000000000aa',
-  simSlotIndex: 1,
+  sim: 2,
   scheduledAt: new Date(Date.now() + 60 * 60 * 1000),
 })
 ```
 
 ### Choosing a SIM
 
-Use `simSlotIndex: 0` for SIM 1 and `simSlotIndex: 1` for SIM 2. The slot is the place of the SIM in the phone. It stays the same when you take the SIM out and put it back.
+Use `sim: 1` for SIM 1 and `sim: 2` for SIM 2. This is the recommended way. A value outside 1 to 8, `0` included, fails with HTTP 400.
 
-The slot is the place in the phone, not a specific card. A different card in that slot sends from the new card.
+The number is the place in the phone, not a specific card. It stays the same when you take the SIM out and put it back. A different card in that place sends from the new card.
 
-It works with or without `deviceId`. If the slot has no active SIM, the message fails with the error code `SIM_SLOT_EMPTY`. textbee never sends it from another SIM. With textbee app versions before slot support, the server refuses a slot it cannot map from the phone's last SIM report with HTTP 400, so the call throws.
+It works with or without `deviceId`. If that place has no active SIM, the message fails with the error code `SIM_SLOT_EMPTY`. With textbee app 2.10.0 or later it is not sent from another SIM. An older app can use the default SIM when the SIM was removed or swapped after its last report. With older textbee app versions, the server refuses a SIM it cannot find in the phone's last SIM report with HTTP 400, so the call throws.
 
-`simSubscriptionId` still works, but it is deprecated. It is an Android id that changes when a SIM is reinserted. A stale id sends from the default SIM and nothing errors. If you send both options, textbee uses `simSlotIndex` and ignores the id.
+Messages from `getMessages`, `getSms` and `getSmsBatch` carry the SIM you asked for in `sim`.
+
+Two older options still work:
+
+- `simSlotIndex` names the same place, but counts from 0: `0` is SIM 1 and `1` is SIM 2. If you send it together with `sim`, both must name the same SIM, or the call fails with HTTP 400.
+- `simSubscriptionId` is deprecated. It is an Android id that changes when a SIM is reinserted. A stale id sends from the default SIM and nothing errors. textbee ignores it when you also send `sim` or `simSlotIndex`.
 
 ### Safe retries
 
@@ -95,7 +101,7 @@ try {
 await textbee.sendBulkSms({
   messages: [
     { message: 'Hi Ana, your table is ready', recipients: ['+12025550123'] },
-    { message: 'Hi Ben, your order shipped', recipients: ['+12025550124'], simSlotIndex: 1 },
+    { message: 'Hi Ben, your order shipped', recipients: ['+12025550124'], sim: 2 },
   ],
   deviceId, // optional, as on sendSms
 })
@@ -136,7 +142,7 @@ await textbee.cancelBulkJob(id) // cancelled messages are not sent or counted
 const { data, meta } = await textbee.listBulkJobs({ status: 'running', page: 1, limit: 10 })
 ```
 
-`createBulkJob` also takes `deviceId`, `simSlotIndex` and `scheduledAt`. Each failed message of a started job is in `getMessages({ smsBatchId, status: 'failed' })`.
+`createBulkJob` also takes `deviceId`, `sim` and `scheduledAt`. Each failed message of a started job is in `getMessages({ smsBatchId, status: 'failed' })`.
 
 ## Message templates
 

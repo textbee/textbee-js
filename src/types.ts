@@ -45,27 +45,34 @@ export interface SendSmsRequest {
   deviceId?: string
 
   /**
-   * Which SIM sends the message, by its slot in the phone. `0` is SIM 1 and
-   * `1` is SIM 2. Works with or without `deviceId`.
+   * Which SIM sends the message: `1` is SIM 1 and `2` is SIM 2, up to `8`.
+   * Works with or without `deviceId`. Any other number, `0` included, fails
+   * with 400.
    *
-   * If the slot has no active SIM, the message fails with the error code
-   * `SIM_SLOT_EMPTY`. It is never sent from another SIM. Omit it and the phone
-   * uses its default SIM.
+   * If that place has no active SIM, the message fails with the error code
+   * `SIM_SLOT_EMPTY`. It is not sent from another SIM (textbee app 2.10.0 or later). Omit it and the phone
+   * uses the preferred SIM set in the textbee app, or its default SIM.
    *
-   * The slot is the place in the phone, not a specific card: a different card
-   * in that slot sends from the new card. With textbee app versions before slot
-   * support, the server refuses a slot it cannot map from the phone's last SIM
+   * The number is the place in the phone, not a specific card: a different
+   * card in that place sends from the new card. With older textbee app
+   * versions, the server refuses a SIM it cannot find in the phone's last SIM
    * report with HTTP 400, so the call throws.
+   */
+  sim?: number
+
+  /**
+   * The older way to choose the SIM, still supported. It counts from 0: `0` is
+   * SIM 1 and `1` is SIM 2. Prefer `sim`. If you send both, they must name the
+   * same SIM, or the send fails with 400.
    */
   simSlotIndex?: number
 
   /**
    * Which SIM sends the message, by its Android subscription id.
    *
-   * @deprecated Use `simSlotIndex`. Android changes this id when a SIM is
-   * reinserted, and a stale id sends from the default SIM with no error. It
-   * still works. If you send both, textbee uses `simSlotIndex` and ignores
-   * this value.
+   * @deprecated Use `sim`. Android changes this id when a SIM is reinserted,
+   * and a stale id sends from the default SIM with no error. It still works.
+   * If you also send `sim` or `simSlotIndex`, textbee ignores this value.
    */
   simSubscriptionId?: number
 
@@ -305,7 +312,9 @@ export interface Message {
   errorMessage?: string
   /** Every failure the message had, plus delivery reports that did not confirm delivery (`deliveryReport: true`, not failures). Oldest first. At most 15: the first 5 and the newest 10. */
   issueHistory?: MessageIssueEntry[]
-  /** The SIM slot the sender asked for. `0` is SIM 1, `1` is SIM 2. */
+  /** The SIM the sender asked for. `1` is SIM 1, `2` is SIM 2. Absent when the send named no SIM or used `simSubscriptionId`. */
+  sim?: number
+  /** The same SIM as `sim`, counted from 0. `0` is SIM 1, `1` is SIM 2. */
   simSlotIndex?: number
   simSubscriptionId?: number
   smsBatch?: string
@@ -472,7 +481,9 @@ export interface BulkSmsMessage {
   message: string
   /** Phone numbers or short codes, with the same rules as `sendSms`. Each one counts as one message. */
   recipients: string[]
-  /** SIM slot for this entry. `0` is SIM 1, `1` is SIM 2. Omit it for the phone's default SIM. */
+  /** SIM for this entry, with the same rules as on `sendSms`. `1` is SIM 1, `2` is SIM 2. Omit it for the phone's default SIM. */
+  sim?: number
+  /** The older way to choose the SIM, still supported. It counts from 0: `0` is SIM 1, `1` is SIM 2. Prefer `sim`. */
   simSlotIndex?: number
   /** Send this entry later, as an ISO 8601 string or a `Date`. Must be in the future. */
   scheduledAt?: string | Date
@@ -618,7 +629,9 @@ export interface CreateBulkJobRequest {
   templateId?: string
   /** Which phone sends the job. Omit it and textbee picks, as on `sendSms`. */
   deviceId?: string
-  /** SIM slot. `0` is SIM 1, `1` is SIM 2. Omit it for the phone's default SIM. */
+  /** SIM for the job, with the same rules as on `sendSms`. `1` is SIM 1, `2` is SIM 2. Omit it for the phone's default SIM. */
+  sim?: number
+  /** The older way to choose the SIM, still supported. It counts from 0: `0` is SIM 1, `1` is SIM 2. Prefer `sim`. */
   simSlotIndex?: number
   /** When to send, as an ISO 8601 string or a `Date`. Must be in the future at create and at start. */
   scheduledAt?: string | Date
