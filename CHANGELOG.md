@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 (2027-01-01)
 
 - `sim` chooses the SIM by its number: `1` is SIM 1, `2` is SIM 2. It works on `sendSms`, on each `sendBulkSms` entry and on `createBulkJob`, and it is now the recommended way. `simSlotIndex` and `simSubscriptionId` still work.
 - Messages have `sim`, the SIM the sender asked for.
